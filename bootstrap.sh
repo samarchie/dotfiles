@@ -11,10 +11,34 @@
 #
 set -uo pipefail
 
+# macOS ships bash 3.2, which lacks associative arrays, mapfile and printf %(...)T
+if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
+  for b in /opt/homebrew/bin/bash /usr/local/bin/bash; do
+    [ -x "$b" ] && [ -f "$0" ] && exec "$b" "$0" "$@"
+  done
+  echo "bootstrap.sh needs bash 4+: brew install bash, then run it with that bash (e.g. curl ... | /opt/homebrew/bin/bash)" >&2
+  exit 1
+fi
+
+is_mac() { [ "$(uname -s)" = Darwin ]; }
+# BSD sed needs an explicit (empty) backup suffix for -i
+sedi() { if is_mac; then sed -i '' "$@"; else sed -i "$@"; fi; }
+# macOS realpath has no -m
+abs_path() {
+  realpath -m "$1" 2>/dev/null ||
+    python3 -c 'import os, sys; print(os.path.abspath(os.path.expanduser(sys.argv[1])))' "$1"
+}
+
+if is_mac; then
+  for b in /opt/homebrew/bin/brew /usr/local/bin/brew; do [ -x "$b" ] && { eval "$("$b" shellenv)"; break; }; done
+  # docker desktop's cli lives here until it creates its /usr/local/bin symlinks
+  export PATH="$PATH:/Applications/Docker.app/Contents/Resources/bin"
+fi
+
 CHECK_ONLY=0
 if [ "${1:-}" = "--check" ]; then CHECK_ONLY=1; shift; fi
 # exported so risq uses the same CODE_HOME; an environment value wins over risq's own env file
-CODE_HOME="$(realpath -m "${1:-${CODE_HOME:-$HOME/ui}}")"
+CODE_HOME="$(abs_path "${1:-${CODE_HOME:-$HOME/ui}}")"
 export CODE_HOME
 RISQ_DIR="$CODE_HOME/risq"
 TF_DIR="$CODE_HOME/terraform-aws/terraform"
@@ -66,33 +90,40 @@ declare -A ZSH_PLUGINS=(
   [you-should-use]=https://github.com/MichaelAquilina/zsh-you-should-use
 )
 
-# plugin -> marketplace repo (empty = claude-plugins-official, which claude already knows)
+# plugin -> marketplace repo (newer claude installs don't know claude-plugins-official, so add it)
 declare -A CLAUDE_PLUGINS=(
-  [superpowers@claude-plugins-official]=
   [ponytail@ponytail]=https://github.com/DietrichGebert/ponytail.git
   [i-have-adhd@i-have-adhd]=https://github.com/ayghri/i-have-adhd
-  [mattpocock-skills@claude-plugins-official]=
-  [slack@claude-plugins-official]=
+  [mattpocock-skills@claude-plugins-official]=anthropics/claude-plugins-official
+  [slack@claude-plugins-official]=anthropics/claude-plugins-official
 )
 # i-have-adhd's SessionStart hook loads its rules every session when this file exists
 ADHD_ALWAYS_ON="$HOME/.claude/.i-have-adhd-always"
 
 # Each item has check_<id> (exit 0 = done) and install_<id>. Order matters: later items may need earlier ones.
-ITEMS=(wsl_interop nvm node zsh ohmyzsh zsh_plugins zsh_aliases uv cli_tools git_config global_gitignore terraform docker docker_running postgresql
+ITEMS=(wsl_interop nvm node zsh ohmyzsh local_bin_path zsh_plugins zsh_aliases uv cli_tools git_config global_gitignore terraform docker docker_running postgresql
        claude statusline claude_plugins claude_guardrails basecamp_mcp basecamp_auth slack_auth
        gh gh_auth ssh_key git_signing aws aws_auth ssm_plugin herdr rex_hosts pre_commit
        risq env_files aws_profile ssl_certs risq_dev_setup pre_commit_hooks
        extra_repos terraform_aws node_deps playwright)  # these last: they need docker, ssh, terraform and aws cli + auth
+# mac: homebrew first (most installers use it), and no wsl
+if is_mac; then
+  _items=(brew)
+  for id in "${ITEMS[@]}"; do [ "$id" = wsl_interop ] || _items+=("$id"); done
+  ITEMS=("${_items[@]}"); unset _items
+fi
 declare -A LABEL=(
+  [brew]="homebrew"
   [nvm]="nvm"
   [node]="node LTS (via nvm)"
   [zsh]="zsh"
   [ohmyzsh]="oh-my-zsh + .zshrc config"
   [zsh_plugins]="zsh plugins"
+  [local_bin_path]="~/.local/bin on PATH in .zshrc (aws claude uv risq herdr)"
   [zsh_aliases]="terraform workspace aliases (tfdev tftest tfprod)"
   [uv]="uv"
   [wsl_interop]="wsl can run windows programs (browser, powershell)"
-  [cli_tools]="cli tools (ripgrep jq fd shellcheck certutil, wslu on wsl)"
+  [cli_tools]="cli tools (ripgrep jq fd shellcheck; certutil on linux, wslu on wsl)"
   [git_config]="git global config"
   [global_gitignore]="global gitignore (env files, bytecode)"
   [terraform]="terraform"
@@ -101,7 +132,7 @@ declare -A LABEL=(
   [postgresql]="postgresql"
   [claude]="claude code cli"
   [statusline]="claude status line"
-  [claude_plugins]="claude plugins (superpowers ponytail i-have-adhd always-on mattpocock-skills slack)"
+  [claude_plugins]="claude plugins (ponytail i-have-adhd always-on mattpocock-skills slack)"
   [claude_guardrails]="claude guardrails (global CLAUDE.md, guard hook, deny rules)"
   [basecamp_mcp]="basecamp mcp added to claude"
   [basecamp_auth]="basecamp mcp authenticated"
@@ -128,6 +159,14 @@ declare -A LABEL=(
   [risq_dev_setup]="risq dev setup (repos synced into $CODE_HOME)"
 )
 
+check_brew()    { has brew; }
+install_brew() {
+  /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+  local b; for b in /opt/homebrew/bin/brew /usr/local/bin/brew; do [ -x "$b" ] && break; done
+  eval "$("$b" shellenv)"
+  grep -qs 'brew shellenv' ~/.zprofile || echo "eval \"\$($b shellenv)\"" >> ~/.zprofile
+}
+
 check_nvm()     { [ -s "$NVM_DIR/nvm.sh" ]; }
 install_nvm()   { curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.4/install.sh | bash; }
 
@@ -135,21 +174,24 @@ check_node()    { load_nvm && has node; }
 install_node()  { load_nvm; nvm install --lts; }
 
 check_zsh()     { has zsh; }
-install_zsh()   { sudo apt-get update -y; sudo apt-get install -y zsh; }
+install_zsh() {
+  if is_mac; then brew install zsh; return; fi
+  sudo apt-get update -y; sudo apt-get install -y zsh
+}
 
 check_ohmyzsh() { [ -d "$HOME/.oh-my-zsh" ]; }
 install_ohmyzsh() {
   RUNZSH=no CHSH=no KEEP_ZSHRC=yes sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)"
 
-  # chsh isn't available to run as my usual user
-  cat > ~/.bash_profile << 'EOF'
+  # chsh isn't available to run as my usual user (mac already defaults to zsh)
+  is_mac || cat > ~/.bash_profile << 'EOF'
 if [ -x "$(command -v zsh)" ] && [ -z "$ZSH_VERSION" ] && [[ $- == *i* ]]; then
     export SHELL=$(command -v zsh)
     exec $(command -v zsh) -l
 fi
 EOF
 
-  sed -i 's/^ZSH_THEME=.*/ZSH_THEME="agnoster"/' ~/.zshrc
+  sedi 's/^ZSH_THEME=.*/ZSH_THEME="agnoster"/' ~/.zshrc
   grep -q '^DEFAULT_USER=' ~/.zshrc || echo 'DEFAULT_USER="$(whoami)"' >> ~/.zshrc
 }
 
@@ -165,7 +207,7 @@ install_zsh_plugins() {
   for p in "${!ZSH_PLUGINS[@]}"; do
     [ -d "$ZSH_CUSTOM/plugins/$p" ] || git clone --depth 1 "${ZSH_PLUGINS[$p]}" "$ZSH_CUSTOM/plugins/$p"
   done
-  sed -i "s/^plugins=.*/$ZSH_PLUGINS_LINE/" ~/.zshrc
+  sedi "s/^plugins=.*/$ZSH_PLUGINS_LINE/" ~/.zshrc
 }
 
 # workspace switchers from the terraform-aws README
@@ -174,6 +216,11 @@ ZSH_ALIASES=(
   'alias tftest="terraform workspace select test"'
   'alias tfprod="terraform workspace select production"'
 )
+# aws, claude, uv and uv tools install here; zsh doesn't add it by default
+LOCAL_BIN_LINE='export PATH="$HOME/.local/bin:$PATH"'
+check_local_bin_path()   { grep -qxF -- "$LOCAL_BIN_LINE" ~/.zshrc; }
+install_local_bin_path() { echo "$LOCAL_BIN_LINE" >> ~/.zshrc; }
+
 check_zsh_aliases() {
   local line
   for line in "${ZSH_ALIASES[@]}"; do grep -qxF -- "$line" ~/.zshrc || return 1; done
@@ -206,6 +253,7 @@ install_git_config() {
 
 check_terraform() { has terraform; }
 install_terraform() {
+  if is_mac; then brew install hashicorp/tap/terraform; return; fi
   wget -qO- https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
   echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list
   sudo apt-get update -y
@@ -214,6 +262,7 @@ install_terraform() {
 
 check_docker()  { has docker; }
 install_docker() {
+  if is_mac; then brew install --cask docker; return; fi
   curl -fsSL https://get.docker.com | sh
   sudo usermod -aG docker "$(whoami)"
   log "docker installed, log out/in for group membership to take effect"
@@ -221,6 +270,12 @@ install_docker() {
 
 check_docker_running() { docker info >/dev/null 2>&1; }
 install_docker_running() {
+  if is_mac; then
+    open -a Docker
+    log "waiting for Docker Desktop to start (accept any prompts it shows)"
+    local _; for _ in $(seq 90); do docker info >/dev/null 2>&1 && return 0; sleep 2; done
+    log "docker still not responding after 3 minutes"; return 1
+  fi
   if is_wsl && ! grep -qx 'systemd=true' /etc/wsl.conf 2>/dev/null; then
     if grep -qx '\[boot\]' /etc/wsl.conf 2>/dev/null; then
       sudo sed -i '/^\[boot\]$/a systemd=true' /etc/wsl.conf
@@ -245,10 +300,12 @@ install_wsl_interop() {
 
 check_cli_tools() {
   local tool
-  for tool in rg jq fd shellcheck certutil; do has "$tool" || return 1; done
+  for tool in rg jq fd shellcheck; do has "$tool" || return 1; done
+  is_mac || has certutil || return 1
   ! is_wsl || has wslview
 }
 install_cli_tools() {
+  if is_mac; then brew install ripgrep jq fd shellcheck; return; fi
   sudo apt-get update -y
   sudo apt-get install -y ripgrep jq fd-find shellcheck libnss3-tools
   # wslview lets gh, aws sso and others open the Windows browser
@@ -273,7 +330,15 @@ install_global_gitignore() {
 }
 
 check_postgresql()   { has psql; }
-install_postgresql() { sudo apt-get install -y postgresql postgresql-contrib; }
+install_postgresql() {
+  if is_mac; then
+    # keg-only, so link it to put psql on PATH
+    brew install postgresql@17
+    brew link --force --overwrite postgresql@17
+    return
+  fi
+  sudo apt-get install -y postgresql postgresql-contrib
+}
 
 check_claude()  { has claude; }
 install_claude(){ curl -fsSL https://claude.ai/install.sh | bash; }
@@ -338,6 +403,7 @@ install_slack_auth() { claude mcp login plugin:slack:slack; }
 
 check_gh()      { has gh; }
 install_gh() {
+  if is_mac; then brew install gh; return; fi
   has wget || { sudo apt-get update -y; sudo apt-get install -y wget; }
   sudo mkdir -p -m 755 /etc/apt/keyrings
   local out; out=$(mktemp)
@@ -382,16 +448,32 @@ install_git_signing() {
 }
 
 check_aws()     { has aws; }
-install_aws()   { curl -fsSL https://awscli.amazonaws.com/v2/install.sh | bash; }
+install_aws() {
+  if is_mac; then brew install awscli; return; fi
+  curl -fsSL https://awscli.amazonaws.com/v2/install.sh | bash
+}
 
 check_aws_auth()   { has aws && aws sts get-caller-identity >/dev/null 2>&1; }
-install_aws_auth() { aws configure; }
+# plain bash prompts: aws configure's own interactive prompt dies with Errno 22 on macOS when keys are pasted
+install_aws_auth() {
+  local key secret region
+  read -r -p "AWS access key id: " key
+  read -r -s -p "AWS secret access key (hidden): " secret; echo
+  read -r -p "AWS region [ap-southeast-2]: " region
+  [ -n "$key" ] && [ -n "$secret" ] || { log "access key id and secret are required"; return 1; }
+  aws configure set aws_access_key_id "$key"
+  aws configure set aws_secret_access_key "$secret"
+  aws configure set region "${region:-ap-southeast-2}"
+  aws configure set output json
+  aws sts get-caller-identity
+}
 
 check_herdr()   { has herdr; }
 install_herdr() { curl -fsSL https://herdr.dev/install.sh | sh; }
 
 check_ssm_plugin() { has session-manager-plugin; }
 install_ssm_plugin() {
+  if is_mac; then brew install --cask session-manager-plugin; return; fi
   local arch deb
   case "$(dpkg --print-architecture)" in arm64) arch=ubuntu_arm64 ;; *) arch=ubuntu_64bit ;; esac
   deb=$(mktemp --suffix .deb)
@@ -417,6 +499,11 @@ install_rex_hosts() {
   local missing
   missing=$(missing_hosts /etc/hosts)
   [ -z "$missing" ] || printf '\n127.0.0.1 %s\n' "$missing" | sudo tee -a /etc/hosts >/dev/null
+  # without an IPv6 entry macOS stalls ~5s on .local lookups (it tries mDNS first)
+  if is_mac && [ -n "$missing" ]; then
+    printf '::1 %s\n' "$missing" | sudo tee -a /etc/hosts >/dev/null
+    sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder 2>/dev/null || true
+  fi
   if is_wsl; then
     missing=$(missing_hosts "$WIN_HOSTS")
     if [ -n "$missing" ]; then
@@ -484,7 +571,9 @@ declare -A SSL_CERTS=(
 )
 cert_thumbprint() { openssl x509 -noout -fingerprint -sha1 -in "$1" | cut -d= -f2 | tr -d ':'; }
 cert_trusted() {
-  if is_wsl; then
+  if is_mac; then
+    security verify-cert -q -L -p ssl -c "$1" -n "$(basename "$1" .crt)" >/dev/null 2>&1
+  elif is_wsl; then
     [ "$(powershell.exe -NoProfile -Command "Test-Path Cert:\\CurrentUser\\Root\\$(cert_thumbprint "$1")" | tr -d '\r')" = True ]
   else
     certutil -d "sql:$HOME/.pki/nssdb" -L -n "risq-dev-$(basename "$1" .crt)" >/dev/null 2>&1
@@ -507,7 +596,13 @@ install_ssl_certs() {
       (set -f; cd "$RISQ_DIR" && risq dev generate-ssl-cert --domain "$domain" ${SSL_CERTS[$domain]})
     fi
     cert_trusted "$crt" && continue
-    if is_wsl; then
+    if is_mac; then
+      # login keychain covers Safari and Chrome; macOS asks for your password to change trust
+      log "approve the macOS prompt to trust $domain"
+      local trust=trustAsRoot
+      [ "$(openssl x509 -noout -subject -in "$crt" | cut -d= -f2-)" = "$(openssl x509 -noout -issuer -in "$crt" | cut -d= -f2-)" ] && trust=trustRoot
+      security add-trusted-cert -r "$trust" -p ssl -k "$HOME/Library/Keychains/login.keychain-db" "$crt"
+    elif is_wsl; then
       # Import-Certificate can't read \\wsl.localhost paths reliably, so copy to Windows temp first
       win_tmp=$(wslpath "$(powershell.exe -NoProfile -Command '$env:TEMP' | tr -d '\r')")
       cp "$crt" "$win_tmp/$domain.crt"
@@ -567,7 +662,10 @@ install_node_deps() {
   done
 }
 
-check_playwright()   { compgen -G "$HOME/.cache/ms-playwright/chromium-*" >/dev/null; }
+check_playwright() {
+  local cache="$HOME/.cache"; is_mac && cache="$HOME/Library/Caches"
+  compgen -G "$cache/ms-playwright/chromium-*" >/dev/null
+}
 install_playwright() { load_nvm; (cd "$CODE_HOME/risk-explorer" && npx playwright install --with-deps chromium); }
 
 # menu and status list are alphabetical by label; installs still follow ITEMS (dependency) order
@@ -699,5 +797,17 @@ main() {
   [ ${#MISSING[@]} -eq 0 ]
 }
 
-# under `curl | bash` stdin is this script, so prompts and installers must read the terminal instead
-if { : </dev/tty; } 2>/dev/null; then main "$@" </dev/tty; else main "$@"; fi
+# under `curl | bash` stdin is this script, so prompts and installers must read the terminal instead.
+# macOS kqueue rejects /dev/tty itself (aws configure dies with Errno 22), so use the real device there
+if [ -t 0 ]; then
+  main "$@"
+elif { : </dev/tty; } 2>/dev/null; then
+  TTY_DEV=/dev/tty
+  if is_mac; then
+    t=$(ps -o tty= -p $$ | tr -d ' ')
+    [ -n "$t" ] && [ -c "/dev/$t" ] && TTY_DEV=/dev/$t
+  fi
+  main "$@" <"$TTY_DEV"
+else
+  main "$@"
+fi
