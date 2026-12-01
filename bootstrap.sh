@@ -179,9 +179,11 @@ install_zsh() {
   sudo apt-get update -y; sudo apt-get install -y zsh
 }
 
-check_ohmyzsh() { [ -d "$HOME/.oh-my-zsh" ]; }
+check_ohmyzsh() {
+  [ -d "$HOME/.oh-my-zsh" ] && grep -qx 'ZSH_THEME="agnoster"' ~/.zshrc && grep -q '^DEFAULT_USER=' ~/.zshrc
+}
 install_ohmyzsh() {
-  RUNZSH=no CHSH=no KEEP_ZSHRC=yes sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)"
+  [ -d "$HOME/.oh-my-zsh" ] || RUNZSH=no CHSH=no KEEP_ZSHRC=yes sh -c "$(curl -fsSL https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh)"
 
   # chsh isn't available to run as my usual user (mac already defaults to zsh)
   is_mac || cat > ~/.bash_profile << 'EOF'
