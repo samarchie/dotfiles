@@ -99,6 +99,8 @@ declare -A CLAUDE_PLUGINS=(
 )
 # i-have-adhd's SessionStart hook loads its rules every session when this file exists
 ADHD_ALWAYS_ON="$HOME/.claude/.i-have-adhd-always"
+# ponytail hides its band (and Board button) above the prompt when this file says off
+PONYTAIL_BAND="$HOME/.claude/.ponytail-band"
 
 # Each item has check_<id> (exit 0 = done) and install_<id>. Order matters: later items may need earlier ones.
 ITEMS=(wsl_interop nvm node zsh ohmyzsh local_bin_path zsh_plugins zsh_aliases uv cli_tools git_config global_gitignore terraform docker docker_running postgresql
@@ -132,7 +134,7 @@ declare -A LABEL=(
   [postgresql]="postgresql"
   [claude]="claude code cli"
   [statusline]="claude status line"
-  [claude_plugins]="claude plugins (ponytail i-have-adhd always-on mattpocock-skills slack)"
+  [claude_plugins]="claude plugins (ponytail band off, i-have-adhd always-on mattpocock-skills slack)"
   [claude_guardrails]="claude guardrails (global CLAUDE.md, guard hook, deny rules)"
   [basecamp_mcp]="basecamp mcp added to claude"
   [basecamp_auth]="basecamp mcp authenticated"
@@ -352,7 +354,7 @@ plugin_installed() { grep -qs "\"$1\"" "$HOME/.claude/plugins/installed_plugins.
 check_claude_plugins() {
   local p
   for p in "${!CLAUDE_PLUGINS[@]}"; do plugin_installed "$p" || return 1; done
-  [ -f "$ADHD_ALWAYS_ON" ]
+  [ -f "$ADHD_ALWAYS_ON" ] && [ "$(cat "$PONYTAIL_BAND" 2>/dev/null)" = off ]
 }
 install_claude_plugins() {
   local p
@@ -362,6 +364,7 @@ install_claude_plugins() {
     claude plugin install "$p"
   done
   touch "$ADHD_ALWAYS_ON"
+  echo off >"$PONYTAIL_BAND"
 }
 
 # copied, not symlinked, so Claude editing dotfiles can't change the live guard; edits need a reinstall

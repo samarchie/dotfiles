@@ -36,7 +36,7 @@ A log of each run is written to `$TMPDIR/bootstrap-<timestamp>.log`.
 - **Docker:** daemon running and usable without sudo (on WSL, enables systemd in `/etc/wsl.conf`; restart WSL after)
 - **Git:** global user, `init.defaultBranch main`, `pull.rebase false`, global gitignore for env files and bytecode,
   ed25519 SSH key added to GitHub, `gh` using SSH, commits signed with the SSH key
-- **Claude Code:** cli, status line, plugins (ponytail, i-have-adhd set to always on,
+- **Claude Code:** cli, status line, plugins (ponytail with its band hidden, i-have-adhd set to always on,
   mattpocock-skills, slack), Basecamp MCP, guardrails
 - **Auth:** `gh auth login`, `aws configure`, `claude mcp login basecamp`, `claude mcp login plugin:slack:slack`
 - **Hosts:** `rex.local`, `api.rex.local`, `cms.rex.local`, `catalogue.rex.local` → `127.0.0.1`
